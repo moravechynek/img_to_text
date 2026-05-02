@@ -9,8 +9,10 @@ from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtGui import QKeySequence, QPixmap, QShortcut
 from PyQt6.QtWidgets import (
     QApplication,
+    QButtonGroup,
     QFileDialog,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -18,6 +20,7 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QPlainTextEdit,
     QProgressBar,
+    QScrollArea,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
@@ -28,24 +31,46 @@ load_dotenv()
 
 SUPPORTED_EXTENSIONS = {".bmp", ".gif", ".jfif", ".jpe", ".jpeg", ".jpg", ".png", ".tif", ".tiff", ".webp"}
 WINDOWS_TESSERACT_PATH = os.getenv('WIN_TESSERACT_PATH')
+DEFAULT_WINDOWS_TESSERACT_PATH = Path("C:/Program Files/Tesseract-OCR/tesseract.exe")
 
 
-if sys.platform.startswith("win") and WINDOWS_TESSERACT_PATH != '':
-    pytesseract.pytesseract.tesseract_cmd = str(WINDOWS_TESSERACT_PATH)
+if sys.platform.startswith("win"):
+    if WINDOWS_TESSERACT_PATH:
+        pytesseract.pytesseract.tesseract_cmd = WINDOWS_TESSERACT_PATH
+    elif DEFAULT_WINDOWS_TESSERACT_PATH.exists():
+        pytesseract.pytesseract.tesseract_cmd = str(DEFAULT_WINDOWS_TESSERACT_PATH)
+
+
+def get_available_languages():
+    try:
+        return sorted(pytesseract.get_languages(config=""))
+    except pytesseract.TesseractNotFoundError:
+        return []
+    except Exception:
+        return []
 
 
 class OcrWorker(QThread):
     finished = pyqtSignal(str)
     failed = pyqtSignal(str)
 
-    def __init__(self, image_path: Path):
+    def __init__(self, image_path: Path, language: str | None = None):
         super().__init__()
         self.image_path = image_path
+        self.language = language
 
     def run(self):
         try:
             with Image.open(self.image_path) as image:
-                text = pytesseract.image_to_string(image)
+                if self.language:
+                    # Převede obrázek na text, dostupné jsou i funkce
+                    # image_to_boxes, image_to_data a další
+                    # lang - jazyky z instalace tesseract
+                    #      - seznam jazyků a významy jejich zkratek na:
+                    # https://tesseract-ocr.github.io/tessdoc/Data-Files-in-different-versions.html
+                    text = pytesseract.image_to_string(image, lang=self.language)
+                else:
+                    text = pytesseract.image_to_string(image)
             self.finished.emit(text.strip())
         except pytesseract.TesseractNotFoundError:
             self.failed.emit(
@@ -144,6 +169,84 @@ class DropArea(QFrame):
         return any(Path(url.toLocalFile()).suffix.lower() in SUPPORTED_EXTENSIONS for url in mime_data.urls())
 
 
+class LanguageSelector(QWidget):
+    language_changed = pyqtSignal(object)
+
+    def __init__(self, languages: list[str]):
+        super().__init__()
+        self.setObjectName("languageSelector")
+        self.button_group = QButtonGroup(self)
+        self.button_group.setExclusive(True)
+        self.buttons = {}
+
+        title = QLabel("Language")
+        title.setObjectName("languageTitle")
+
+        self.info_icon = QLabel("?")
+        self.info_icon.setObjectName("infoIcon")
+        self.info_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.info_icon.setFixedSize(20, 20)
+        self.info_icon.setToolTip(
+            "Languages are loaded from installed Tesseract data. Any uses Tesseract's default OCR language."
+        )
+        self.info_icon.setToolTipDuration(10000)
+
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.setSpacing(6)
+        title_row.addWidget(title)
+        title_row.addWidget(self.info_icon)
+        title_row.addStretch()
+
+        row_widget = QWidget()
+        row_widget.setObjectName("languageRow")
+        row_layout = QHBoxLayout(row_widget)
+        row_layout.setContentsMargins(0, 0, 0, 0)
+        row_layout.setSpacing(8)
+
+        self._add_card(row_layout, "Any", None, checked=True)
+        for language in languages:
+            self._add_card(row_layout, language.upper(), language)
+        row_layout.addStretch()
+
+        scroll_area = QScrollArea()
+        scroll_area.setWidget(row_widget)
+        scroll_area.setWidgetResizable(True)
+        scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll_area.setFrameShape(QFrame.Shape.NoFrame)
+        scroll_area.setFixedHeight(58)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+        layout.addLayout(title_row)
+        layout.addWidget(scroll_area)
+
+        self.button_group.buttonClicked.connect(lambda _: self._emit_selected_language())
+
+    def selected_language(self):
+        checked_button = self.button_group.checkedButton()
+        if checked_button is None:
+            return None
+        return checked_button.property("language")
+
+    def _add_card(self, layout: QHBoxLayout, label: str, language: str | None, checked: bool = False):
+        button = QPushButton(label)
+        button.setObjectName("languageCard")
+        button.setCheckable(True)
+        button.setProperty("language", language)
+        button.setMinimumWidth(82)
+        button.setFixedHeight(42)
+        button.setChecked(checked)
+        self.button_group.addButton(button)
+        self.buttons[language] = button
+        layout.addWidget(button)
+
+    def _emit_selected_language(self):
+        self.language_changed.emit(self.selected_language())
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -151,6 +254,7 @@ class MainWindow(QMainWindow):
         self.resize(980, 660)
         self.current_image_path = None
         self.worker = None
+        self.languages = get_available_languages()
 
         self.drop_area = DropArea()
         self.drop_area.image_selected.connect(self.load_image)
@@ -169,7 +273,11 @@ class MainWindow(QMainWindow):
         self.convert_button.clicked.connect(self.convert_image)
         self.convert_button.setEnabled(False)
 
+        self.language_selector = LanguageSelector(self.languages)
+        self.language_selector.language_changed.connect(self.language_changed)
+
         controls = QHBoxLayout()
+        controls.setContentsMargins(0, 0, 0, 0)
         controls.setSpacing(10)
         controls.addWidget(self.select_button)
         controls.addStretch()
@@ -186,6 +294,7 @@ class MainWindow(QMainWindow):
         self.result = QPlainTextEdit()
         self.result.setPlaceholderText("Extracted text will appear here.")
         self.result.setObjectName("resultBox")
+        self.result.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
         self.copy_button = QPushButton("Copy Text")
         self.copy_button.clicked.connect(self.copy_text)
@@ -194,34 +303,47 @@ class MainWindow(QMainWindow):
         self.save_button.clicked.connect(self.save_text)
 
         result_actions = QHBoxLayout()
+        result_actions.setContentsMargins(0, 0, 0, 0)
         result_actions.addStretch()
         result_actions.addWidget(self.copy_button)
         result_actions.addWidget(self.save_button)
 
-        left = QVBoxLayout()
-        left.addWidget(self.drop_area, 1)
-        left.addLayout(controls)
-        left.addWidget(self.status_label)
-        left.addWidget(self.progress)
+        left_footer = QVBoxLayout()
+        left_footer.setContentsMargins(0, 0, 0, 0)
+        left_footer.setSpacing(8)
+        left_footer.addLayout(controls)
+        left_footer.addWidget(self.status_label)
+        left_footer.addWidget(self.progress)
 
-        right_title = QLabel("Result")
-        right_title.setObjectName("sectionTitle")
+        left_footer_widget = QWidget()
+        left_footer_widget.setLayout(left_footer)
 
-        right = QVBoxLayout()
-        right.addWidget(right_title)
-        right.addWidget(self.result, 1)
-        right.addLayout(result_actions)
+        right_footer_widget = QWidget()
+        right_footer_widget.setLayout(result_actions)
 
-        root_layout = QHBoxLayout()
+        content_layout = QGridLayout()
+        content_layout.setHorizontalSpacing(18)
+        content_layout.setVerticalSpacing(12)
+        content_layout.addWidget(self.drop_area, 0, 0)
+        content_layout.addWidget(self.result, 0, 1)
+        content_layout.addWidget(left_footer_widget, 1, 0)
+        content_layout.addWidget(right_footer_widget, 1, 1)
+        content_layout.setColumnStretch(0, 1)
+        content_layout.setColumnStretch(1, 1)
+        content_layout.setRowStretch(0, 1)
+        content_layout.setRowStretch(1, 0)
+
+        root_layout = QVBoxLayout()
         root_layout.setContentsMargins(18, 18, 18, 18)
         root_layout.setSpacing(18)
-        root_layout.addLayout(left, 1)
-        root_layout.addLayout(right, 1)
+        root_layout.addWidget(self.language_selector)
+        root_layout.addLayout(content_layout, 1)
 
         root = QWidget()
         root.setLayout(root_layout)
         self.setCentralWidget(root)
         self.setStyleSheet(STYLESHEET)
+        self.update_language_status()
 
     def select_file(self):
         file_name, _ = QFileDialog.getOpenFileName(
@@ -269,8 +391,9 @@ class MainWindow(QMainWindow):
             return
         self.set_busy(True)
         self.result.clear()
-        self.status_label.setText("Running OCR...")
-        self.worker = OcrWorker(self.current_image_path)
+        language = self.language_selector.selected_language()
+        self.status_label.setText(f"Running OCR with {language.upper()}..." if language else "Running OCR...")
+        self.worker = OcrWorker(self.current_image_path, language)
         self.worker.finished.connect(self.ocr_finished)
         self.worker.failed.connect(self.ocr_failed)
         self.worker.start()
@@ -290,6 +413,7 @@ class MainWindow(QMainWindow):
         self.convert_button.setEnabled(not busy and self.current_image_path is not None)
         self.select_button.setEnabled(not busy)
         self.clear_button.setEnabled(not busy)
+        self.language_selector.setEnabled(not busy)
 
     def copy_text(self):
         text = self.result.toPlainText()
@@ -315,6 +439,18 @@ class MainWindow(QMainWindow):
         self.result.clear()
         self.convert_button.setEnabled(False)
         self.status_label.setText("Supported formats: JPG, PNG, GIF, BMP, TIFF, WEBP")
+
+    def language_changed(self, language):
+        if language:
+            self.status_label.setText(f"Language selected: {language.upper()}")
+        else:
+            self.update_language_status()
+
+    def update_language_status(self):
+        if self.languages:
+            self.status_label.setText(f"Supported formats: JPG, PNG, GIF, BMP, TIFF, WEBP | {len(self.languages)} OCR languages found")
+        else:
+            self.status_label.setText("Supported formats: JPG, PNG, GIF, BMP, TIFF, WEBP | install Tesseract languages to enable language cards")
 
     def show_error(self, message: str):
         QMessageBox.warning(self, "Image to Text OCR", message)
@@ -357,6 +493,47 @@ QWidget {
 #sectionTitle {
     font-size: 20px;
     font-weight: 700;
+}
+#languageSelector {
+    background: transparent;
+}
+#languageTitle {
+    color: #32445d;
+    font-weight: 700;
+}
+#infoIcon {
+    background: #ffffff;
+    border: 1px solid #c8d3e1;
+    border-radius: 10px;
+    color: #50637c;
+    font-size: 12px;
+    font-weight: 700;
+    padding: 0;
+}
+#infoIcon:hover {
+    background: #eef6ff;
+    border-color: #8fb7e8;
+    color: #206bc4;
+}
+#languageRow {
+    background: transparent;
+}
+#languageCard {
+    background: #ffffff;
+    border: 1px solid #d7e0eb;
+    border-radius: 8px;
+    color: #314158;
+    font-weight: 700;
+    padding: 8px 14px;
+}
+#languageCard:hover {
+    background: #eef6ff;
+    border-color: #8fb7e8;
+}
+#languageCard:checked {
+    background: #206bc4;
+    border-color: #206bc4;
+    color: #ffffff;
 }
 #resultBox {
     background: #ffffff;
