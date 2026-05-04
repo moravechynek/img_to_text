@@ -11,19 +11,6 @@
 - Convert with local Tesseract OCR.
 - Copy the result to the clipboard or save it as a `.txt` file.
 
-## Code
-
-line: 66
-
-```python
-# Převede obrázek na text, dostupné jsou i funkce
-# image_to_boxes, image_to_data a další
-# lang - jazyky z instalace tesseract
-#      - seznam jazyků a významy jejich zkratek na:
-# https://tesseract-ocr.github.io/tessdoc/Data-Files-in-different-versions.html
-text = pytesseract.image_to_string(image, lang=self.language)
-```
-
 ## Setup
 
 Install Python dependencies:
@@ -53,3 +40,12 @@ python app.py
 2. https://tesseract-ocr.github.io/tessdoc/Data-Files-in-different-versions.html
 
 Frontend was generated with GPT-5.5.
+
+## TODO
+
+- UI
+    - map languages to more descriptive labels (CES -> cs or Čeština)
+    - equal spacing of buttons
+    - show tesseract version
+    - fixed height status bar
+    - test if more languages fit window size
